@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>WILISSAKIP - Wadah Telisik Selisih</title>
+<meta name="description" content="Unggah beberapa dokumen kinerja SAKIP (Word, Excel, PowerPoint, PDF) lalu lihat angka indikator yang tidak sama antar dokumen beserta letaknya. Alat pengecekan konsistensi target dan realisasi.">
+<style>
+:root{--bg:#f3f6f8;--card:#fff;--ink:#14283a;--mut:#546779;--line:#cfd9e1;--red:#c3202f;--ok:#17704a;--btn:#14496e;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f1a23;--card:#172532;--ink:#e6eef4;--mut:#9db0c0;--line:#2f4456;--red:#ff7a82;--ok:#62d3a0;--btn:#2b6f9f;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0f1a23;--card:#172532;--ink:#e6eef4;--mut:#9db0c0;--line:#2f4456;--red:#ff7a82;--ok:#62d3a0;--btn:#2b6f9f;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:900px;margin:auto;padding:24px 16px}
+h1{margin:0 0 4px;font-size:1.8rem}p{margin:6px 0;color:var(--mut)}
+#drop{display:block;border:2px dashed var(--line);background:var(--card);padding:28px;text-align:center;cursor:pointer;margin:16px 0}
+#drop:focus-within{outline:3px solid var(--btn)}
+input[type=file]{position:absolute;opacity:0;width:1px}
+button{background:var(--btn);color:#fff;border:0;border-radius:4px;padding:10px 16px;font:inherit;cursor:pointer;margin:4px 8px 4px 0}
+button:disabled{opacity:.45;cursor:default}
+li button{background:none;color:var(--red);padding:0 8px}
+.item{background:var(--card);border:1px solid var(--line);padding:14px;margin:12px 0}
+h3{margin:0 0 8px;font-size:1.05rem}
+.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:520px}
+td,th{border-top:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+.v{font-weight:700;white-space:nowrap}.v span.bad{border:2px solid var(--red);color:var(--red);padding:0 6px}
+.q{color:var(--mut);font-size:.85rem}.ok{color:var(--ok)}
+#status{font-weight:600}
+</style></head><body><main>
+<h1>WILISSAKIP</h1><p><strong>Wadah Telisik Selisih</strong></p>
+<p>Unggah Renstra, Reviu Renstra, PK, Notulen, atau Lakin. Angka indikator yang berbeda akan ditandai beserta letaknya.</p>
+<label id="drop">Klik atau seret file ke sini (.docx, .xlsx, .pptx, .pdf)<input id="file" type="file" multiple accept=".docx,.xlsx,.pptx,.pdf"></label>
+<ul id="list"></ul>
+<p><label for="kw">Indikator yang dicek (satu per baris, tulis seperti di dokumen)</label></p>
+<textarea id="kw" rows="6" style="width:100%;box-sizing:border-box;font:inherit;background:var(--card);color:var(--ink)"></textarea>
+<button id="go" disabled>Cocokkan angka</button><button id="csv" hidden>Unduh hasil (CSV)</button>
+<p>Dokumen diproses di browser Anda, tidak diunggah ke server. PDF hasil scan (berupa gambar) belum bisa. Hasilnya tetap perlu Anda periksa di dokumen asli.</p>
+<p id="status" role="status"></p>
+<div id="out"></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let docs=[],rows=[],busy=false;
+const say=t=>$("status").textContent=t;
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+const clean=s=>s.replace(/\s+/g," ").trim();
+
+async function read(f){
+  const ext=f.name.split(".").pop().toLowerCase(),buf=await f.arrayBuffer(),out=[];
+  const add=(loc,text)=>{text=clean(text);if(/\d/.test(text))out.push({loc,text})};
+  if(ext==="docx"){
+    const h=(await mammoth.convertToHtml({arrayBuffer:buf},{convertImage:mammoth.images.imgElement(async()=>({src:""}))})).value;
+    let head="Awal dokumen",t=0,p=0;
+    for(const n of new DOMParser().parseFromString(h,"text/html").body.children){
+      if(n.tagName==="TABLE"){t++;let top="";[...n.rows].forEach((r,i)=>{const s=clean([...r.cells].map(c=>c.textContent).join(" | "));if(i<2)top+=s+" // ";add(`${head}, tabel ${t} baris ${i+1}`,(i>1?"[kolom: "+top+"] ":"")+s)})}
+      else{p++;if(/^H\d/.test(n.tagName))head=clean(n.textContent).slice(0,60)||head;add(`${head}, paragraf ${p}`,n.textContent)}
+    }
+  }else if(ext==="xlsx"){
+    const wb=XLSX.read(buf);
+    for(const s of wb.SheetNames){const r=XLSX.utils.sheet_to_json(wb.Sheets[s],{header:1,raw:false,blankrows:true});let top="";r.forEach((c,i)=>{const t=c.join(" | ");if(i<3)top+=clean(t)+" // ";add(`Sheet ${s}, baris ${i+1}`,(i>2?"[kolom: "+top+"] ":"")+t)})}
+  }else if(ext==="pptx"){
+    const z=await JSZip.loadAsync(buf),num=n=>+n.match(/\d+(?=\.xml)/)[0];
+    for(const n of Object.keys(z.files).filter(n=>/^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a,b)=>num(a)-num(b))){
+      const x=new DOMParser().parseFromString(await z.files[n].async("string"),"text/xml");
+      add(`Slide ${num(n)}`,[...x.getElementsByTagName("a:p")].map(p=>[...p.getElementsByTagName("a:t")].map(t=>t.textContent).join("")).join(" | "))
+    }
+  }else if(ext==="pdf"){
+    const pdf=await pdfjsLib.getDocument({data:buf}).promise;
+    for(let i=1;i<=pdf.numPages;i++){const c=await(await pdf.getPage(i)).getTextContent();add(`Halaman ${i}`,c.items.map(x=>x.str+(x.hasEOL?"\n":"")).join(" "))}
+  }else throw Error("format tidak didukung");
+  if(!out.length)throw Error("tidak ada teks berangka (mungkin hasil scan)");
+  return out;
+}
+
+function list(){
+  $("list").replaceChildren(...docs.map((d,i)=>{const li=el("li",d.name),b=el("button","Hapus");b.disabled=busy;b.onclick=()=>{docs.splice(i,1);list()};li.append(b);return li}));
+  $("go").disabled=busy||!docs.length;
+}
+async function addFiles(files){
+  if(busy)return;
+  const bad=[];say("Membaca file…");
+  for(const f of files){try{docs.push({name:f.name,parts:await read(f)})}catch(e){bad.push(`${f.name}: ${e.message}`)}}
+  say(bad.length?"Gagal dibaca. "+bad.join("; "):"File siap dicocokkan.");list();
+}
+$("file").onchange=e=>{addFiles([...e.target.files]);e.target.value=""};
+$("drop").ondragover=e=>e.preventDefault();
+$("drop").ondrop=e=>{e.preventDefault();addFiles([...e.dataTransfer.files])};
+
+function toNum(s){
+  s=String(s).replace(/[^\d.,-]/g,"").replace(/[.,]+$/,"");
+  const d=s.lastIndexOf("."),c=s.lastIndexOf(",");
+  if(d>-1&&c>-1)s=d>c?s.replace(/,/g,""):s.replace(/\./g,"").replace(",",".");
+  else if(/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s))s=s.replace(/\./g,"");
+  else s=s.replace(",",".");
+  return parseFloat(s);
+}
+const KW=["Desa Cinta Statistik","BerAKHLAK","Nilai SAKIP","Pembinaan Statistik Sektoral","Pelayanan Publik"];
+function numbers(t){
+  t=t.replace(/\[kolom:.*?\] /,"").replace(/^\s*\d{1,2}\s*\|/,"").replace(/\b(19|20)\d\d\b/g," ");
+  return [...new Set((t.match(/\d+(?:[.,]\d+)*/g)||[]).map(toNum))];
+}
+let res=[];
+function run(){
+  const keys=$("kw").value.split("\n").map(clean).filter(Boolean);
+  res=[];rows=[];
+  for(const k of keys){
+    const hit=[];
+    for(const d of docs)d.parts.forEach(p=>{
+      if(!p.text.replace(/\[kolom:.*?\] /,"").toLowerCase().includes(k.toLowerCase()))return;
+      const n=numbers(p.text);if(n.length)hit.push({doc:d.name,loc:p.loc,q:p.text,n})});
+    const names=[...new Set(hit.map(h=>h.doc))],sets=names.map(x=>new Set(hit.filter(h=>h.doc===x).flatMap(h=>h.n)));
+    const odd=new Set(sets.flatMap(x=>[...x]).filter(v=>!sets.every(x=>x.has(v))));
+    res.push({k,hit,odd,docs:names.length});
+  }
+  show();
+}
+const fmt=n=>String(n).replace(".",",");
+function show(){
+  const o=$("out");o.replaceChildren();
+  for(const r of res){
+    const s=el("section",null,"item");s.append(el("h3",r.k));
+    s.append(el("p",!r.hit.length?"Tidak ditemukan. Coba kata kunci yang lebih pendek.":r.docs<2?"Hanya ada di satu dokumen, periksa manual.":r.odd.size?"Ada angka yang tidak ada di semua dokumen (kotak merah).":"Angkanya sama di semua dokumen yang memuatnya.",r.odd.size?"":"ok"));
+    if(r.hit.length){
+      const w=el("div",null,"wrap"),t=el("table"),h=t.insertRow();["Angka","Dokumen","Letak"].forEach(x=>h.append(el("th",x)));
+      for(const x of r.hit){
+        const tr=t.insertRow(),v=el("td",null,"v");
+        x.n.forEach(n=>{const bad=r.docs>1&&r.odd.has(n);v.append(el("span",fmt(n),bad?"bad":""),document.createTextNode(" "));rows.push([r.k,fmt(n),bad?"BEDA":"",x.doc,x.loc])});
+        const l=el("td",x.loc),det=el("details",null,"q");det.append(el("summary","Lihat teks"),el("div",x.q.slice(0,700)));l.append(det);tr.append(v,el("td",x.doc),l)}
+      w.append(t);s.append(w)}
+    o.append(s);
+  }
+  say("Selesai. Periksa angka berkotak merah di dokumen asli.");$("csv").hidden=!rows.length;
+}
+$("kw").value=KW.join("\n");
+$("go").onclick=run;
+$("csv").onclick=()=>{
+  const c=v=>{v=String(v);if(/^[=+@-]/.test(v))v="'"+v;return `"${v.replace(/"/g,'""')}"`};
+  const data="\ufeff"+[["Indikator","Angka","Status","Dokumen","Letak"],...rows].map(a=>a.map(c).join(";")).join("\n");
+  const a=el("a");a.href=URL.createObjectURL(new Blob([data],{type:"text/csv"}));a.download="hasil-cocok-sakip.csv";a.click();
+};
+</script></body></html>
